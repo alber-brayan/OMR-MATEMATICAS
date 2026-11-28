@@ -12,7 +12,7 @@ import cv2
 # Evita que cada petición del servidor abra otro grupo de hilos OpenCV.
 cv2.setNumThreads(2)
 from domain import LEVELS, SECTORS, level, sector
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 import werkzeug
 from omr_pack import discover_lots, safe_extract_zip, load_manifest
 from omr_processor import (
@@ -22,6 +22,7 @@ from omr_processor import (
     load_claves_records, save_claves_records, sanitize_scoring,
 )
 from sheet_pdf import build_sheet_pdf, resolve_theme, get_omr_geometry
+from upload_store import create_upload, append_chunk, get_upload
 
 # Rutas absolutas (evita fallos si el CWD del servidor no es la carpeta del proyecto)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +30,8 @@ os.chdir(BASE_DIR)
 
 app = Flask(__name__, template_folder='templates', static_folder='static')
 app.config['MAX_CONTENT_LENGTH'] = 180 * 1024 * 1024
+app.config['UPLOAD_CHUNK_BYTES'] = 8 * 1024 * 1024
+app.config['MAX_UPLOAD_FILE_SIZE'] = 16 * 1024 * 1024 * 1024
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 CONFIG_PATH = os.path.join(BASE_DIR, 'configuracion_ejemplo.xlsx')
 REPORT_PATH = os.path.join(BASE_DIR, 'reporte_resultados.xlsx')
@@ -382,27 +385,32 @@ def download_sheet_pdf():
 
 @app.route('/scan', methods=['POST'])
 def scan():
-    if 'image' not in request.files:
+    staged = request.is_json
+    fields = (request.get_json() or {}) if staged else request.form
+    if not staged and 'image' not in request.files:
         return jsonify({"error": "No se subió ninguna imagen."}), 400
 
-    file = request.files['image']
-    salon = request.form.get('salon')
-    curso = request.form.get('curso')
-    colegio = request.form.get('colegio', 'Colegio S/N')
-    lugar = request.form.get('lugar', 'Lugar S/N')
-    student_index = request.form.get('student_index', '1')
+    file = None if staged else request.files['image']
+    salon = fields.get('salon')
+    curso = fields.get('curso')
+    colegio = fields.get('colegio', 'Colegio S/N')
+    lugar = fields.get('lugar', 'Lugar S/N')
+    student_index = fields.get('student_index', '1')
 
-    if not file or file.filename == '':
+    if not staged and (not file or file.filename == ''):
         return jsonify({"error": "Archivo de imagen vacío o inválido."}), 400
 
     if not salon or not curso:
         return jsonify({"error": "Falta información del salón o curso."}), 400
 
-    filename = werkzeug.utils.secure_filename(file.filename)
-    if not filename.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
-        filename += '.jpg'
-    filepath = os.path.join(UPLOAD_FOLDER, filename)
-    file.save(filepath)
+    if staged:
+        _, filepath, _ = get_upload(UPLOAD_FOLDER, fields.get('upload_id'), kind='image', complete=True)
+    else:
+        filename = werkzeug.utils.secure_filename(file.filename)
+        if not filename.lower().endswith(('.png', '.jpg', '.jpeg', '.webp')):
+            filename += '.jpg'
+        filepath = os.path.join(UPLOAD_FOLDER, filename)
+        file.save(filepath)
 
     try:
         result = process_exam_image(
@@ -417,7 +425,7 @@ def scan():
             skip_ocr=True,
             max_image_side=2500,
             max_megapixels=20.0,
-            read_categories=request.form.get("read_categories", "1") != "0"
+            read_categories=fields.get("read_categories", "1") not in ("0", 0, False)
         )
         return jsonify(_json_safe(result))
 
@@ -480,6 +488,7 @@ def _failed_image_preview(filepath,output_dir):
 
 
 def _grade_file_list(filepaths, salon, curso, colegio, lugar, batch_dir, start_index=1):
+    fields = (request.get_json() or {}) if request.is_json else request.form
     results = []
     errors = []
     graded_paths = []
@@ -500,7 +509,7 @@ def _grade_file_list(filepaths, salon, curso, colegio, lugar, batch_dir, start_i
                 skip_ocr=True,
                 max_image_side=2500,
                 max_megapixels=20.0,
-                read_categories=request.form.get("read_categories", "1") != "0"
+                read_categories=fields.get("read_categories", "1") not in ("0", 0, False)
             )
             record_confirmed_result(
                 salon=result["salon"],
@@ -638,6 +647,29 @@ def _batch_payload(batch_id, salon, curso, colegio, lugar, results, errors, grad
     })
 
 
+@app.route('/upload/start', methods=['POST'])
+def upload_start():
+    data = request.get_json() or {}
+    upload_id = create_upload(UPLOAD_FOLDER, data.get('name'), data.get('size'),
+                              data.get('kind'), app.config['MAX_UPLOAD_FILE_SIZE'])
+    return jsonify(upload_id=upload_id, chunk_bytes=app.config['UPLOAD_CHUNK_BYTES'])
+
+
+@app.route('/upload/<upload_id>', methods=['PUT'])
+def upload_chunk(upload_id):
+    try:
+        offset = int(request.args.get('offset', '-1'))
+    except (TypeError, ValueError):
+        return jsonify(error='Posición del fragmento no válida.'), 400
+    limit = app.config['UPLOAD_CHUNK_BYTES']
+    if request.content_length is not None and request.content_length > limit:
+        raise RequestEntityTooLarge()
+    data = request.stream.read(limit + 1)
+    if len(data) > limit:
+        raise RequestEntityTooLarge()
+    return jsonify(append_chunk(UPLOAD_FOLDER, upload_id, offset, data))
+
+
 @app.route('/batch_scan', methods=['POST'])
 def batch_scan():
     """
@@ -647,14 +679,19 @@ def batch_scan():
     - Guarda en Excel (registro)
     - Devuelve lista de imágenes calificadas + batch_id para descargas
     """
-    files = request.files.getlist('images') or request.files.getlist('image')
-    salon = request.form.get('salon')
-    curso = request.form.get('curso')
-    colegio = request.form.get('colegio', 'Colegio S/N')
-    lugar = request.form.get('lugar', 'Lugar S/N')
-    start_index = int(request.form.get('start_index', '1') or 1)
+    fields = (request.get_json() or {}) if request.is_json else request.form
+    files = [] if request.is_json else (request.files.getlist('images') or request.files.getlist('image'))
+    upload_ids = fields.get('upload_ids', []) if request.is_json else []
+    if not isinstance(upload_ids, list):
+        return jsonify(error='La lista de archivos cargados no es válida.'), 400
+    staged = [get_upload(UPLOAD_FOLDER, value, kind='image', complete=True)[1] for value in upload_ids]
+    salon = fields.get('salon')
+    curso = fields.get('curso')
+    colegio = fields.get('colegio', 'Colegio S/N')
+    lugar = fields.get('lugar', 'Lugar S/N')
+    start_index = int(fields.get('start_index', '1') or 1)
 
-    if not files:
+    if not files and not staged:
         return jsonify({"error": "No se subieron imágenes."}), 400
     if not salon or not curso:
         return jsonify({"error": "Falta salón o curso."}), 400
@@ -663,7 +700,7 @@ def batch_scan():
     batch_dir = os.path.join(BATCH_FOLDER, batch_id)
     os.makedirs(batch_dir, exist_ok=True)
 
-    saved = []
+    saved = list(staged)
     for i, file in enumerate(files):
         if not file or not file.filename:
             continue
@@ -679,8 +716,8 @@ def batch_scan():
     results, errors, graded_paths = _grade_file_list(
         saved, salon, curso, colegio, lugar, batch_dir, start_index=start_index
     )
-    pack_name = (request.form.get("pack_name") or "").strip()
-    pack_id = (request.form.get("pack_id") or "").strip()
+    pack_name = (fields.get("pack_name") or "").strip()
+    pack_id = (fields.get("pack_id") or "").strip()
     return jsonify(_batch_payload(
         batch_id, salon, curso, colegio, lugar, results, errors, graded_paths,
         pack_name=pack_name, pack_id=pack_id
@@ -706,21 +743,29 @@ def _pack_profile_error(root):
 @app.route('/pack_ingest', methods=['POST'])
 def pack_ingest():
     """Recibe el ZIP de la app (con manifest.json) y lista los salones detectados."""
-    pack = request.files.get('pack') or request.files.get('zip')
-    if not pack or not pack.filename:
-        return jsonify({"error": "Sube el ZIP exportado por la app."}), 400
+    staged = request.is_json
+    if staged:
+        data = request.get_json() or {}
+        meta, tmp, _ = get_upload(UPLOAD_FOLDER, data.get('upload_id'), kind='zip', complete=True)
+        filename = meta['filename'][13:]
+    else:
+        pack = request.files.get('pack') or request.files.get('zip')
+        if not pack or not pack.filename:
+            return jsonify({"error": "Sube el ZIP exportado por la app."}), 400
+        filename = pack.filename
     pack_id = uuid.uuid4().hex[:12]
     dest = os.path.join(PACK_FOLDER, pack_id)
     os.makedirs(dest, exist_ok=True)
-    tmp = os.path.join(dest, "_pack.zip")
-    pack.save(tmp)
+    if not staged:
+        tmp = os.path.join(dest, "_pack.zip")
+        pack.save(tmp)
     try:
         safe_extract_zip(tmp, dest)
     except zipfile.BadZipFile:
         shutil.rmtree(dest, ignore_errors=True)
         return jsonify({"error": "El archivo no es un ZIP válido."}), 400
     finally:
-        if os.path.exists(tmp):
+        if not staged and os.path.exists(tmp):
             os.remove(tmp)
     profile_error=_pack_profile_error(dest)
     if profile_error is not None: return profile_error
@@ -728,7 +773,7 @@ def pack_ingest():
     public = [{k: v for k, v in lot.items() if k != "files"} for lot in lots]
     return jsonify({
         "pack_id": pack_id,
-        "name": os.path.splitext(pack.filename)[0],
+        "name": os.path.splitext(filename)[0],
         "lots": public,
         "total": sum(l["count"] for l in public),
     })
@@ -1222,6 +1267,9 @@ def download_report():
 @app.errorhandler(Exception)
 def _handle_unexpected(e):
     """Siempre devolver JSON (el front no se queda con 'Error al conectar')."""
+    if isinstance(e, RequestEntityTooLarge):
+        return jsonify({"error": "El envío supera el límite permitido. Recarga la página: las fotos y ZIP se cargarán automáticamente por partes, sin reducir su calidad.",
+                        "code": "upload_too_large"}), 413
     if isinstance(e, HTTPException):
         return jsonify({"error":e.description}), e.code
     import traceback

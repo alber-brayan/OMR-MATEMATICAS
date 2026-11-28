@@ -745,6 +745,7 @@
     </style>
     <link rel="stylesheet" href="/static/pro-ui.css?v=fisma1">
     <link rel="stylesheet" href="/static/fisma.css?v=2">
+    <script src="/static/uploads.js?v=1.2.1"></script>
 </head>
 <body>
 
@@ -899,6 +900,7 @@
                         <button type="button" class="btn-secondary" style="flex:1;" onclick="document.getElementById('packZipInput').click()">Subir ZIP</button>
                         <button type="button" class="btn-secondary" style="flex:1;" onclick="pickPackFolder()">Subir carpeta</button>
                     </div>
+                    <p id="packUploadStatus" role="status" style="display:none;color:#93c5fd;font-size:12px;"></p>
                     <div id="packPreview" style="display:none; margin-top:10px;">
                         <div id="packPreviewList" style="font-size:12px; color:#cbd5e1; display:flex; flex-direction:column; gap:4px;"></div>
                         <button type="button" class="btn-trigger" id="btnPackGrade" style="margin-top:10px;" onclick="gradeDetectedPack()">Calificar todos los grados</button>
@@ -1427,42 +1429,17 @@
             const colegio = document.getElementById('colegioInput').value;
             const lugar = document.getElementById('lugarInput').value;
 
-            const formData = new FormData();
-            formData.append('image', file);
-            formData.append('salon', salon);
-            formData.append('curso', selectedCourse);
-            formData.append('read_categories', document.getElementById('categoryMode').value);
-            formData.append('colegio', colegio);
-            formData.append('lugar', lugar);
-            formData.append('student_index', '1');
-
             try {
-                const response = await fetch('/scan', {
-                    method: 'POST',
-                    body: formData
+                const data = await OMRUploads.scanImage(file, {
+                    salon, curso: selectedCourse, colegio, lugar, student_index: '1',
+                    read_categories: document.getElementById('categoryMode').value
                 });
-                const raw = await response.text();
-                let data = {};
-                try { data = JSON.parse(raw); } catch (_) {
-                    throw new Error(response.ok ? 'Respuesta no JSON' : `Error HTTP ${response.status}: ${raw.slice(0, 180)}`);
-                }
-
-                if (response.ok) {
-                    currentGradedData = data;
-                    currentGradedData.salon = data.salon;
-                    currentGradedData.curso = data.curso;
-                    currentGradedData.colegio = colegio;
-                    currentGradedData.lugar = lugar;
-
-                    showVerificationPanel(data);
-                } else {
-                    scanError.textContent = data.error || `Error al procesar (${response.status})`;
-                    scanError.style.display = 'block';
-                    renderFailurePreviews([{file:file.name,error:data.error,preview_url:data.preview_url}],'singleFailurePreview');
-                }
+                currentGradedData = { ...data, colegio, lugar };
+                showVerificationPanel(data);
             } catch (err) {
                 scanError.textContent = err.message || "Error al conectar con el servidor (¿está corriendo en :5027?).";
                 scanError.style.display = 'block';
+                if (err.data) renderFailurePreviews([{file:file.name,error:err.message,preview_url:err.data.preview_url}],'singleFailurePreview');
                 console.error(err);
             } finally {
                 loadingOverlay.style.display = 'none';
@@ -2049,7 +2026,7 @@
         }
 
         async function handleBatchUpload(event) {
-            const files = event.target.files;
+            const files = Array.from(event.target.files || []);
             if (!files || files.length === 0) return;
 
             const batchPanel = document.getElementById('batchPanel');
@@ -2073,7 +2050,7 @@
             document.getElementById('btnBatchPdf').style.display = '';
             document.getElementById('btnBatchPng').style.display = '';
             if (spinner) spinner.style.display = 'inline-block';
-            batchProgressBar.style.width = '15%';
+            batchProgressBar.style.width = '0%';
             batchStatusText.textContent = `Enviando ${files.length} fotos…`;
             batchPercentage.textContent = '…';
 
@@ -2086,25 +2063,19 @@
             logBatch(`Lote OMR (sin OCR) · ${files.length} fichas · ${salon} / ${curso}`);
             logBatch(`Agrupando guías de cada ficha y verificando su retícula · Est 01…`);
 
-            const formData = new FormData();
-            formData.append('salon', salon);
-            formData.append('curso', curso);
-            formData.append('read_categories', document.getElementById('categoryMode').value);
-            formData.append('colegio', colegio);
-            formData.append('lugar', lugar);
-            formData.append('start_index', '1');
-            for (let i = 0; i < files.length; i++) {
-                formData.append('images', files[i]);
-            }
-
+            document.getElementById('btnProcessQueue').disabled = true;
             try {
-                const resp = await fetch('/batch_scan', { method: 'POST', body: formData });
-                const raw = await resp.text();
-                let data = {};
-                try { data = JSON.parse(raw); } catch (_) {
-                    throw new Error(resp.ok ? 'Respuesta no JSON del servidor' : `HTTP ${resp.status}: ${raw.slice(0, 200)}`);
-                }
-                if (!resp.ok) throw new Error(data.error || `Error en lote (${resp.status})`);
+                const data = await OMRUploads.uploadImages(files, {
+                    salon, curso, colegio, lugar, start_index: '1',
+                    read_categories: document.getElementById('categoryMode').value
+                }, progress => {
+                    const percent = Math.round(100 * progress.loaded / progress.total);
+                    batchStatusText.textContent = progress.phase === 'processing'
+                        ? 'Fotos cargadas. Leyendo y calificando el lote…'
+                        : `Subiendo foto ${progress.index}/${progress.files} · ${percent}% enviado`;
+                    batchPercentage.textContent = progress.phase === 'processing' ? 'Calificando…' : `${percent}% de carga`;
+                    batchProgressBar.style.width = `${Math.round(percent * .7)}%`;
+                });
 
                 lastBatchId = data.batch_id;
                 batchProgressBar.style.width = '100%';
@@ -2134,7 +2105,7 @@
                 renderFailurePreviews(data.errors);
 
                 logBatch(`Guardado en Registro. batch_id=${data.batch_id}`, 'color:#38bdf8; font-weight:bold;');
-                queuedFiles = [];
+                queuedFiles = queuedFiles.filter(file => !files.includes(file));
                 renderQueue();
 
                 downloadBar.style.display = data.processed>0 ? 'flex' : 'none';
@@ -2152,6 +2123,8 @@
                 logBatch(`[ERROR] ${err.message}`, 'color:#ef4444;');
                 batchStatusText.textContent = 'Error en el lote';
                 if (spinner) spinner.style.display = 'none';
+            } finally {
+                document.getElementById('btnProcessQueue').disabled = false;
             }
 
             try { event.target.value = ''; } catch (_) {}
@@ -2319,12 +2292,16 @@
             const file = event.target.files && event.target.files[0];
             event.target.value = '';
             if (!file) return;
-            const fd = new FormData();
-            fd.append('pack', file);
+            const status = document.getElementById('packUploadStatus');
+            status.style.display = 'block';
+            status.textContent = 'Preparando la carga del ZIP…';
             try {
-                const resp = await fetch('/pack_ingest', { method: 'POST', body: fd });
-                const data = await resp.json();
-                if (!resp.ok) throw new Error(data.error || 'No se pudo leer el ZIP');
+                const data = await OMRUploads.uploadZip(file, progress => {
+                    status.textContent = progress.phase === 'processing'
+                        ? 'ZIP cargado. Organizando las carpetas…'
+                        : `Subiendo ZIP por partes · ${Math.round(100 * progress.loaded / progress.total)}%`;
+                });
+                status.textContent = `ZIP listo: ${data.total} fotos recibidas.`;
                 packPlan = { kind: 'server', packId: data.pack_id, lots: data.lots || [], name: data.name || 'ZIP', dirHandle: null, pdfDir: null };
                 showPackPreview(packPlan.lots, packPlan.name);
             } catch (err) {
@@ -2370,18 +2347,14 @@
                 try {
                     let data;
                     if (packPlan.kind === 'files') {
-                        const fd = new FormData();
-                        fd.append('salon', lot.salon);
-                        fd.append('curso', lot.curso);
-                        fd.append('read_categories', '0');
-                        fd.append('colegio', colegio);
-                        fd.append('lugar', lugar);
-                        fd.append('start_index', '1');
-                        if (packName) fd.append('pack_name', packName);
-                        (lot.files || []).forEach(f => fd.append('images', f));
-                        const resp = await fetch('/batch_scan', { method: 'POST', body: fd });
-                        data = JSON.parse(await resp.text());
-                        if (!resp.ok) throw new Error(data.error || resp.status);
+                        data = await OMRUploads.uploadImages(lot.files || [], {
+                            salon: lot.salon, curso: lot.curso, read_categories: '0',
+                            colegio, lugar, start_index: '1', pack_name: packName
+                        }, progress => {
+                            batchStatusText.textContent = progress.phase === 'processing'
+                                ? `${lot.salon}/${lot.curso}: calificando…`
+                                : `${lot.salon}/${lot.curso}: subiendo ${progress.index}/${progress.files} fotos (${Math.round(100 * progress.loaded / progress.total)}%)`;
+                        });
                     } else {
                         const fd = new FormData();
                         fd.append('pack_id', packPlan.packId);

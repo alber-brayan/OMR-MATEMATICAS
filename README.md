@@ -2,7 +2,7 @@
 
 Calificación de fichas ópticas A5 de **13 preguntas y cinco alternativas A–E**, para grados **1° a 5°** e instituciones **públicas o privadas**. La app Android captura y organiza las fotos; la web de PC aplica las claves y exporta PDF y Excel.
 
-- [Descargas: APK, fichas y manual](https://github.com/alber-brayan/OMR-MATEMATICAS/releases/tag/v1.2.0)
+- [Descargas: APK, fichas y manual](https://github.com/alber-brayan/OMR-MATEMATICAS/releases/tag/v1.2.1)
 - [APK Android 1.2.0](https://github.com/alber-brayan/OMR-MATEMATICAS/releases/download/v1.2.0/Matematicas-OMR-1.2.0.apk)
 - [Manual web en línea](https://alber-brayan.github.io/OMR-MATEMATICAS/)
 - [Ficha A5](https://github.com/alber-brayan/OMR-MATEMATICAS/releases/download/v1.2.0/Ficha_Matematica_A5_13Preguntas_Ayacucho_2026.pdf) · [Dos fichas en A4 horizontal](https://github.com/alber-brayan/OMR-MATEMATICAS/releases/download/v1.2.0/Ficha_Matematica_A4_2en1_13Preguntas_Ayacucho_2026.pdf)
@@ -18,6 +18,10 @@ Probado con Python 3.14 en Windows.
 5. En **Claves**, completa Q1–Q13 para cada grado/tipo que vas a calificar. Puedes ingresarlas manualmente o descargar, completar e importar el Excel desde esa misma pantalla.
 
 Las claves y los resultados reales no están incluidos. Se crean y guardan en cada instalación. La configuración de ejemplo asigna +5 por buena y 0 por mala o en blanco; puedes cambiar el baremo en Plantilla.
+
+## Actualizar una instalación
+
+Desde la carpeta clonada, ejecuta `git pull` y reinicia IniciarMatematicas.bat. Recarga la web con Ctrl+F5. La corrección web 1.2.1 carga fotos, carpetas y ZIP por partes para evitar el error «The data value transmitted exceeds the capacity limit». No recomprime las fotos; conserva el orden y entrega un solo lote de resultados. Muestra el progreso de carga y reintenta fragmentos si se interrumpe la conexión. El APK Android 1.2.0 sigue siendo compatible y no necesita reinstalarse para esta corrección.
 
 ## Ficha e impresión
 
@@ -49,14 +53,15 @@ Los nombres manuscritos no se reconocen por OCR: las fichas se enumeran Est 01, 
 
 El lector conserva `omr_align.py` de V2; su hash está en `BASE_V2.json`. Se usan fiduciales por forma, homografía a 800 × 1130, orientación en cuatro giros, ajuste Hough, descriptores de tinta y voto de detectores. La recuperación adicional agrupa las guías de una ficha y puede usar los apoyos laterales. La compensación de sombras se aplica a la lectura; la foto de salida se conserva para revisión. La calificación de esta ficha no depende de un modelo YOLO.
 
-- Web: **20 pruebas** de geometría, rotación, perspectiva, sombras, guías, claves, lotes y exportaciones. Las diez combinaciones de grado e institución se prueban con claves distintas.
+- Web: **23 pruebas** de geometría, rotación, perspectiva, sombras, guías, claves, lotes y exportaciones. Las diez combinaciones de grado e institución se prueban con claves distintas.
+- Cliente de carga: `node tests/test_uploads_js.cjs` prueba 1001 archivos, la recuperación de un fragmento y el error 413 en español.
 - Android: **9 pruebas** de guías, perfiles y almacenamiento por grupo, incluida la conservación de las diez combinaciones al reabrir y el borrado de una sin afectar las otras nueve.
 - APK release compilado y firma v2 verificada. La captura física de esta edición queda pendiente de probar en el celular del usuario.
 
 Para las pruebas web, después de preparar el entorno:
 
 ```powershell
-.venv\Scripts\python.exe -m unittest tests.test_fisma tests.test_matematicas -v
+.venv\Scripts\python.exe -m unittest tests.test_fisma tests.test_matematicas tests.test_uploads -v
 ```
 
 Las imágenes y ZIP de `samples/` son ejemplos ficticios para una instalación de prueba. Su clave de 13 respuestas está en `samples/LEEME.txt`; no hay claves de ejemplo cargadas automáticamente.

@@ -1,0 +1,19 @@
+{
+  "labels": {
+    "nombre": "Apellidos y Nombres",
+    "colegio": "Institución educativa",
+    "grado": "Grado",
+    "procedencia": "Procedencia"
+  },
+  "num_alternatives": 5,
+  "num_questions": 13,
+  "scoring": {
+    "buenas": 5.0,
+    "malas": 0.0,
+    "blanco": 0.0
+  },
+  "branding": {
+    "title": "II CONCURSO REGIONAL DE MATEMÁTICA 2026, Ayacucho",
+    "logo": ""
+  }
+}

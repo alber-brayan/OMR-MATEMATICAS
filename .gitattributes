@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+omr_align.py -text
+*.png binary
+*.jpg binary
+*.pdf binary
+*.onnx binary
+*.jar binary
+*.bin binary
